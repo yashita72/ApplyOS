@@ -229,7 +229,7 @@ def test_tailor_resume_rejects_invalid_gemini_scores_and_uses_deterministic_fall
     assert result["tailored_summary"] == "Experienced Python engineer."
     assert len(saved_cache) == 1
     cached_key, cached_val = next(iter(saved_cache.items()))
-    assert cached_key.startswith("tailor:v4:")
+    assert cached_key.startswith("tailor:v5:")
     assert cached_val["match_score"] == 50
 
 
@@ -244,6 +244,7 @@ def test_tailor_resume_validates_cached_scores_on_read(monkeypatch):
         "highlighted_skills": ["Python"],
         "tailored_experiences": [],
         "recommendations": [],
+        "skill_gap_analysis": {"score_source": "deterministic_fallback"},
     }
     monkeypatch.setattr(gemini_service.cache_client, "get_json", lambda key: cached_payload)
 
@@ -271,6 +272,7 @@ def test_tailor_resume_normalizes_valid_cached_score_to_int(monkeypatch):
         "highlighted_skills": ["Python"],
         "tailored_experiences": [],
         "recommendations": [],
+        "skill_gap_analysis": {"score_source": "gemini"},
     }
     monkeypatch.setattr(gemini_service.cache_client, "get_json", lambda key: cached_payload)
     monkeypatch.setattr(
@@ -355,6 +357,7 @@ def test_invalid_cached_score_repairs_contradictory_keywords_and_preserves_conte
         "highlighted_skills": ["Python"],
         "tailored_experiences": [],
         "recommendations": ["Cached tip."],
+        "skill_gap_analysis": {"score_source": "deterministic_fallback"},
     }
     monkeypatch.setattr(gemini_service.cache_client, "get_json", lambda key: cached_payload)
     monkeypatch.setattr(

@@ -15,6 +15,7 @@ from app.redis_client import cache_client
 from app.services.skill_matching import (
     COMMON_TECH_KEYWORDS,
     analyze_skill_keywords,
+    analyze_skill_keywords_with_evidence,
     detect_canonical_skills_in_text,
     normalize_skills,
     skill_term_in_text,
@@ -293,12 +294,30 @@ _REQUIRED_TAILOR_LIST_KEYS = (
 )
 
 
+def _extract_valid_cached_score_source(cached: dict[str, Any]) -> str | None:
+    """Validate and return cached score_source, or None if missing/invalid/contradictory."""
+    sga = cached.get("skill_gap_analysis")
+    if not isinstance(sga, dict):
+        return None
+    score_source = sga.get("score_source")
+    if score_source not in ("gemini", "deterministic_fallback"):
+        return None
+    ai_mode = cached.get("ai_mode")
+    if ai_mode == "template_fallback" and score_source != "deterministic_fallback":
+        return None
+    if score_source == "gemini" and _parse_valid_match_score(cached.get("match_score")) is None:
+        return None
+    return score_source
+
+
 def _is_usable_cached_tailor(cached: Any) -> bool:
     """Return True if a cached tailor payload has the minimum structure required by TailorResumeResponse."""
     if not isinstance(cached, dict):
         return False
     ai_mode = cached.get("ai_mode")
     if ai_mode not in ("gemini", "template_fallback"):
+        return False
+    if _extract_valid_cached_score_source(cached) is None:
         return False
     if ai_mode == "gemini" and _require_non_empty_str(cached.get("tailored_summary")) is None:
         return False
@@ -463,6 +482,14 @@ def _keyword_analysis(profile_skills: list[str], job_description: str) -> tuple[
     return analyze_skill_keywords(profile_skills, job_description)
 
 
+def _keyword_analysis_with_evidence(
+    profile_skills: list[str],
+    job_description: str,
+) -> tuple[list[str], list[str], int, dict[str, Any]]:
+    """Analyze canonical skill overlap with structured matching evidence."""
+    return analyze_skill_keywords_with_evidence(profile_skills, job_description)
+
+
 def tailor_resume(
     profile: UserProfile,
     company: str,
@@ -477,7 +504,7 @@ def tailor_resume(
     headlines, or experience bullets.
     """
     profile_data = _profile_to_dict(profile)
-    cache_key = "tailor:v4:" + hashlib.sha256(
+    cache_key = "tailor:v5:" + hashlib.sha256(
         json.dumps(
             {
                 "profile": profile_data,
@@ -491,6 +518,7 @@ def tailor_resume(
 
     cached = cache_client.get_json(cache_key)
     if _is_usable_cached_tailor(cached):
+        score_source = _extract_valid_cached_score_source(cached)
         grounded_skills = _ground_highlighted_skills(
             cached.get("highlighted_skills"),
             profile.skills or [],
@@ -503,13 +531,20 @@ def tailor_resume(
         cached_matched = _parse_strict_str_list(cached.get("matched_keywords"))
         cached_missing = _parse_strict_str_list(cached.get("missing_keywords"))
 
+        det_matched, det_missing, det_score, det_evidence = _keyword_analysis_with_evidence(
+            profile.skills or [],
+            job_description,
+        )
+
+        if score_source == "deterministic_fallback":
+            final_score = det_score
+        else:
+            final_score = validated_cached_score if validated_cached_score is not None else det_score
+
         if validated_cached_score is None or cached_matched is None or cached_missing is None:
-            det_matched, det_missing, det_score = _keyword_analysis(profile.skills or [], job_description)
-            final_score = det_score if validated_cached_score is None else validated_cached_score
             final_matched = det_matched
             final_missing = det_missing
         else:
-            final_score = validated_cached_score
             final_matched = cached_matched
             final_missing = cached_missing
 
@@ -529,6 +564,10 @@ def tailor_resume(
             "highlighted_skills": grounded_skills,
             "tailored_experiences": grounded_experiences,
             "recommendations": _coerce_str_list(cached.get("recommendations")),
+            "skill_gap_analysis": {
+                **det_evidence,
+                "score_source": score_source,
+            },
         }
 
     prompt = f"""
@@ -572,9 +611,19 @@ Return ONLY valid JSON with these exact keys:
         ai_matched = _parse_strict_str_list(ai_result.get("matched_keywords"))
         ai_missing = _parse_strict_str_list(ai_result.get("missing_keywords"))
 
+        det_matched, det_missing, det_score, det_evidence = _keyword_analysis_with_evidence(
+            profile.skills or [],
+            job_description,
+        )
+
+        if validated_score is None:
+            final_score = det_score
+            score_source = "deterministic_fallback"
+        else:
+            final_score = validated_score
+            score_source = "gemini"
+
         if validated_score is None or ai_matched is None or ai_missing is None:
-            det_matched, det_missing, det_score = _keyword_analysis(profile.skills or [], job_description)
-            validated_score = det_score if validated_score is None else validated_score
             matched_keywords = det_matched
             missing_keywords = det_missing
         else:
@@ -583,7 +632,7 @@ Return ONLY valid JSON with these exact keys:
 
         result = {
             "ai_mode": "gemini",
-            "match_score": validated_score,
+            "match_score": final_score,
             "matched_keywords": matched_keywords,
             "missing_keywords": missing_keywords,
             "tailored_headline": _coerce_str(ai_result.get("tailored_headline"), default=_coerce_str(profile.headline)),
@@ -597,13 +646,17 @@ Return ONLY valid JSON with these exact keys:
                 profile.experiences or [],
             ),
             "recommendations": _coerce_str_list(ai_result.get("recommendations")),
+            "skill_gap_analysis": {
+                **det_evidence,
+                "score_source": score_source,
+            },
         }
         cache_client.set_json(cache_key, result, ttl_seconds=1800)
         return result
 
     # Deterministic template fallback when GEMINI_API_KEY is not configured
     skills = _normalize_skills(profile.skills or [])
-    matched, missing, score = _keyword_analysis(skills, job_description)
+    matched, missing, score, det_evidence = _keyword_analysis_with_evidence(skills, job_description)
     matched_lower = {s.lower() for s in matched}
     prioritized_skills = matched + [s for s in skills if s.lower() not in matched_lower]
 
@@ -670,6 +723,10 @@ Return ONLY valid JSON with these exact keys:
         "highlighted_skills": prioritized_skills[:12],
         "tailored_experiences": _sanitize_tailored_experiences(None, profile.experiences or []),
         "recommendations": recommendations,
+        "skill_gap_analysis": {
+            **det_evidence,
+            "score_source": "deterministic_fallback",
+        },
     }
 
 
