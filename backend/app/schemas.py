@@ -1,6 +1,6 @@
 from datetime import datetime
 from typing import Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 ApplicationStatus = Literal["saved", "applied", "interviewing", "offer", "rejected"]
@@ -142,6 +142,78 @@ class TailorResumeRequest(BaseModel):
     job_description: str = ""
 
 
+SkillMatchType = Literal["exact", "canonical_equivalence", "no_profile_evidence"]
+ScoreSource = Literal["gemini", "deterministic_fallback"]
+
+
+class SkillMatchEvidence(BaseModel):
+    canonical_id: str
+    canonical_name: str
+    detected_jd_terms: list[str]
+    profile_evidence: str | None = None
+    profile_aliases: list[str] = Field(default_factory=list)
+    match_type: SkillMatchType
+    guidance: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_evidence_consistency(self) -> "SkillMatchEvidence":
+        if not self.detected_jd_terms or any(not term.strip() for term in self.detected_jd_terms):
+            raise ValueError("detected_jd_terms must contain at least one non-blank term")
+        if self.match_type == "no_profile_evidence":
+            if self.profile_evidence is not None:
+                raise ValueError("profile_evidence must be None when match_type is 'no_profile_evidence'")
+            if self.profile_aliases:
+                raise ValueError("profile_aliases must be empty when match_type is 'no_profile_evidence'")
+            return self
+        if not self.profile_evidence or not self.profile_evidence.strip():
+            raise ValueError("profile_evidence is required when match_type is a match")
+        if self.profile_aliases and self.profile_evidence not in self.profile_aliases:
+            raise ValueError("profile_evidence must be included in profile_aliases when profile_aliases is provided")
+        if self.match_type == "exact":
+            jd_keys = {" ".join(t.split()).lower() for t in self.detected_jd_terms}
+            candidate_terms = self.profile_aliases if self.profile_aliases else [self.profile_evidence]
+            candidate_keys = {" ".join(t.split()).lower() for t in candidate_terms if t}
+            if not (jd_keys & candidate_keys):
+                raise ValueError(
+                    "exact match requires at least one normalized term in common between profile and detected_jd_terms"
+                )
+        return self
+
+
+class SkillGapAnalysis(BaseModel):
+    detected_skill_count: int = Field(ge=0)
+    matched_skill_count: int = Field(ge=0)
+    missing_skill_count: int = Field(ge=0)
+    deterministic_coverage_pct: int = Field(ge=0, le=100)
+    has_evidence: bool
+    score_source: ScoreSource
+    items: list[SkillMatchEvidence]
+
+    @model_validator(mode="after")
+    def _validate_counts_and_coverage(self) -> "SkillGapAnalysis":
+        if self.detected_skill_count != len(self.items):
+            raise ValueError("detected_skill_count must equal len(items)")
+        canonical_ids = [item.canonical_id for item in self.items]
+        if len(set(canonical_ids)) != len(canonical_ids):
+            raise ValueError("items must not contain duplicate canonical_id values")
+        expected_matched = sum(1 for item in self.items if item.match_type != "no_profile_evidence")
+        expected_missing = sum(1 for item in self.items if item.match_type == "no_profile_evidence")
+        if self.matched_skill_count != expected_matched:
+            raise ValueError("matched_skill_count must match matched items count")
+        if self.missing_skill_count != expected_missing:
+            raise ValueError("missing_skill_count must match missing items count")
+        if self.has_evidence != (self.detected_skill_count > 0):
+            raise ValueError("has_evidence must match whether detected_skill_count > 0")
+        expected_pct = (
+            round(100 * self.matched_skill_count / self.detected_skill_count)
+            if self.detected_skill_count > 0
+            else 0
+        )
+        if self.deterministic_coverage_pct != expected_pct:
+            raise ValueError("deterministic_coverage_pct must match deterministic ratio")
+        return self
+
+
 class TailorResumeResponse(BaseModel):
     ai_mode: Literal["gemini", "template_fallback"]
     match_score: int
@@ -152,6 +224,7 @@ class TailorResumeResponse(BaseModel):
     highlighted_skills: list[str]
     tailored_experiences: list[ExperienceItem]
     recommendations: list[str]
+    skill_gap_analysis: SkillGapAnalysis | None = None
 
 
 class CoverLetterRequest(BaseModel):

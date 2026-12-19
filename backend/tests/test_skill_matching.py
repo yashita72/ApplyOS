@@ -354,9 +354,9 @@ def test_tailor_resume_uses_v4_cache_key_and_ignores_stale_v3_entries(monkeypatc
     result = gemini_service.tailor_resume(profile, "Acme", "Platform Engineer", "Need PostgreSQL and Kubernetes.")
 
     assert len(seen_keys) == 1
-    assert seen_keys[0].startswith("tailor:v4:")
-    v3_key = seen_keys[0].replace("tailor:v4:", "tailor:v3:", 1)
-    gemini_service.cache_client._memory_store[v3_key] = '{"ai_mode": "gemini", "match_score": 0}'
+    assert seen_keys[0].startswith("tailor:v5:")
+    v4_key = seen_keys[0].replace("tailor:v5:", "tailor:v4:", 1)
+    gemini_service.cache_client._memory_store[v4_key] = '{"ai_mode": "gemini", "match_score": 0}'
 
     # Re-running still misses stale v3 and uses v4 deterministic alias-aware fallback
     result_again = gemini_service.tailor_resume(

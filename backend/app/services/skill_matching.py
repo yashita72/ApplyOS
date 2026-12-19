@@ -180,15 +180,15 @@ def _is_valid_r_match(text: str, start_idx: int, end_idx: int) -> bool:
     return has_tech_prefix or has_tech_suffix
 
 
-def skill_term_in_text(
+def _iter_accepted_term_matches(
     term: str,
     text: str,
     url_spans: tuple[tuple[int, int], ...] | None = None,
-) -> bool:
-    """Match a single skill or alias in text with boundary and ambiguity safeguards."""
+):
+    """Yield actual accepted substrings for term in text after boundary and ambiguity safeguards."""
     cleaned = term.strip()
     if not cleaned or not text:
-        return False
+        return
 
     term_lower = cleaned.lower()
 
@@ -201,30 +201,40 @@ def skill_term_in_text(
                 continue
             if term_lower == "ts" and _is_non_technical_ts_match(text, match.start()):
                 continue
-            return True
-        return False
+            yield text[match.start() : match.end()]
+        return
 
     if term_lower == "go":
         pattern = _build_boundary_pattern("Go", case_sensitive=True)
-        return any(
-            not _is_inside_url(text, m.start(), m.end(), url_spans)
-            and _is_valid_go_match(text, m.start(), m.end())
-            for m in pattern.finditer(text)
-        )
+        for match in pattern.finditer(text):
+            if not _is_inside_url(text, match.start(), match.end(), url_spans) and _is_valid_go_match(
+                text, match.start(), match.end()
+            ):
+                yield text[match.start() : match.end()]
+        return
 
     if term_lower == "r":
         pattern = _build_boundary_pattern("R", case_sensitive=True)
-        return any(
-            not _is_inside_url(text, m.start(), m.end(), url_spans)
-            and _is_valid_r_match(text, m.start(), m.end())
-            for m in pattern.finditer(text)
-        )
+        for match in pattern.finditer(text):
+            if not _is_inside_url(text, match.start(), match.end(), url_spans) and _is_valid_r_match(
+                text, match.start(), match.end()
+            ):
+                yield text[match.start() : match.end()]
+        return
 
     pattern = _build_boundary_pattern(cleaned, case_sensitive=False)
-    return any(
-        not _is_inside_url(text, m.start(), m.end(), url_spans)
-        for m in pattern.finditer(text)
-    )
+    for match in pattern.finditer(text):
+        if not _is_inside_url(text, match.start(), match.end(), url_spans):
+            yield text[match.start() : match.end()]
+
+
+def skill_term_in_text(
+    term: str,
+    text: str,
+    url_spans: tuple[tuple[int, int], ...] | None = None,
+) -> bool:
+    """Match a single skill or alias in text with boundary and ambiguity safeguards."""
+    return next(_iter_accepted_term_matches(term, text, url_spans=url_spans), None) is not None
 
 
 def canonical_skill_in_text(canonical_or_skill: str, text: str) -> bool:
@@ -248,6 +258,149 @@ def detect_canonical_skills_in_text(text: str) -> list[str]:
     return detected
 
 
+def _normalize_term_key(term: str) -> str:
+    """Normalize whitespace and case for exact term comparison."""
+    return " ".join(term.split()).lower()
+
+
+def _deduplicate_terms(terms: list[str]) -> list[str]:
+    """Deduplicate matched substrings by normalized whitespace/case while preserving order."""
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for term in terms:
+        key = _normalize_term_key(term)
+        if key and key not in seen:
+            seen.add(key)
+            deduped.append(term)
+    return deduped
+
+
+def analyze_skill_keywords_with_evidence(
+    profile_skills: list[str],
+    job_description: str,
+) -> tuple[list[str], list[str], int, dict[str, object]]:
+    """Analyze canonical skill overlap and return structured matching evidence.
+
+    Returns (matched_keywords, missing_keywords, score, evidence_payload).
+    """
+    empty_evidence: dict[str, object] = {
+        "detected_skill_count": 0,
+        "matched_skill_count": 0,
+        "missing_skill_count": 0,
+        "deterministic_coverage_pct": 0,
+        "has_evidence": False,
+        "items": [],
+    }
+    if not job_description or not job_description.strip():
+        return [], [], 0, empty_evidence
+
+    normalized_skills = normalize_skills(profile_skills)
+
+    # Map each canonical skill key to the candidate's first stored normalized label,
+    # and track all normalized candidate labels for structured evidence.
+    profile_by_canonical: dict[str, str] = {}
+    profile_all_by_canonical: dict[str, list[str]] = {}
+    custom_candidate_skills: list[str] = []
+    for skill in normalized_skills:
+        canonical = canonicalize_skill(skill)
+        canonical_key = canonical.lower()
+        if canonical_key not in profile_by_canonical:
+            profile_by_canonical[canonical_key] = skill
+            profile_all_by_canonical[canonical_key] = [skill]
+        else:
+            profile_all_by_canonical[canonical_key].append(skill)
+        if canonical_key not in _CANONICAL_TO_SPEC:
+            custom_candidate_skills.append(skill)
+
+    url_spans = _extract_url_spans(job_description)
+    detected_in_jd: list[tuple[str, str, list[str]]] = []
+    seen_canonical: set[str] = set()
+
+    for spec in CANONICAL_SKILL_SPECS:
+        canonical_key = spec.canonical.lower()
+        if canonical_key in seen_canonical:
+            continue
+        raw_matches: list[str] = []
+        for alias in spec.aliases:
+            first_match = next(
+                _iter_accepted_term_matches(alias, job_description, url_spans=url_spans),
+                None,
+            )
+            if first_match is not None:
+                raw_matches.append(first_match)
+        jd_terms = _deduplicate_terms(raw_matches)
+        if jd_terms:
+            seen_canonical.add(canonical_key)
+            detected_in_jd.append((canonical_key, spec.canonical, jd_terms))
+
+    for custom_skill in custom_candidate_skills:
+        canonical_key = custom_skill.lower()
+        if canonical_key in seen_canonical:
+            continue
+        first_match = next(
+            _iter_accepted_term_matches(custom_skill, job_description, url_spans=url_spans),
+            None,
+        )
+        jd_terms = [first_match] if first_match is not None else []
+        if jd_terms:
+            seen_canonical.add(canonical_key)
+            detected_in_jd.append((canonical_key, custom_skill, jd_terms))
+
+    if not detected_in_jd:
+        return [], [], 0, empty_evidence
+
+    matched: list[str] = []
+    missing: list[str] = []
+    items: list[dict[str, object]] = []
+
+    for canonical_key, canonical_display, jd_terms in detected_in_jd:
+        jd_term_keys = {_normalize_term_key(t) for t in jd_terms}
+        if canonical_key in profile_by_canonical:
+            profile_label = profile_by_canonical[canonical_key]
+            profile_aliases = list(profile_all_by_canonical[canonical_key])
+            matched.append(profile_label)
+            match_type = (
+                "exact"
+                if any(_normalize_term_key(alias) in jd_term_keys for alias in profile_aliases)
+                else "canonical_equivalence"
+            )
+            items.append(
+                {
+                    "canonical_id": canonical_key,
+                    "canonical_name": canonical_display,
+                    "detected_jd_terms": jd_terms,
+                    "profile_evidence": profile_label,
+                    "profile_aliases": profile_aliases,
+                    "match_type": match_type,
+                    "guidance": None,
+                }
+            )
+        else:
+            missing.append(canonical_display)
+            items.append(
+                {
+                    "canonical_id": canonical_key,
+                    "canonical_name": canonical_display,
+                    "detected_jd_terms": jd_terms,
+                    "profile_evidence": None,
+                    "profile_aliases": [],
+                    "match_type": "no_profile_evidence",
+                    "guidance": f"No matching {canonical_display} skill was found in your profile's listed skills.",
+                }
+            )
+
+    score = round(100 * len(matched) / len(detected_in_jd))
+    evidence_payload: dict[str, object] = {
+        "detected_skill_count": len(detected_in_jd),
+        "matched_skill_count": len(matched),
+        "missing_skill_count": len(missing),
+        "deterministic_coverage_pct": score,
+        "has_evidence": True,
+        "items": items,
+    }
+    return matched, missing, score, evidence_payload
+
+
 def analyze_skill_keywords(
     profile_skills: list[str],
     job_description: str,
@@ -259,52 +412,5 @@ def analyze_skill_keywords(
     ([], [], 0). Note: keyword mentions in a job description do not distinguish
     mandatory from optional requirements.
     """
-    if not job_description or not job_description.strip():
-        return [], [], 0
-
-    normalized_skills = normalize_skills(profile_skills)
-
-    # Map each canonical skill key to the candidate's first stored normalized label.
-    profile_by_canonical: dict[str, str] = {}
-    custom_candidate_skills: list[str] = []
-    for skill in normalized_skills:
-        canonical = canonicalize_skill(skill)
-        canonical_key = canonical.lower()
-        if canonical_key not in profile_by_canonical:
-            profile_by_canonical[canonical_key] = skill
-        if canonical_key not in _CANONICAL_TO_SPEC:
-            custom_candidate_skills.append(skill)
-
-    url_spans = _extract_url_spans(job_description)
-    detected_in_jd: list[tuple[str, str]] = []
-    seen_canonical: set[str] = set()
-
-    for spec in CANONICAL_SKILL_SPECS:
-        canonical_key = spec.canonical.lower()
-        if canonical_key in seen_canonical:
-            continue
-        if any(skill_term_in_text(alias, job_description, url_spans=url_spans) for alias in spec.aliases):
-            seen_canonical.add(canonical_key)
-            detected_in_jd.append((canonical_key, spec.canonical))
-
-    for custom_skill in custom_candidate_skills:
-        canonical_key = custom_skill.lower()
-        if canonical_key in seen_canonical:
-            continue
-        if skill_term_in_text(custom_skill, job_description, url_spans=url_spans):
-            seen_canonical.add(canonical_key)
-            detected_in_jd.append((canonical_key, custom_skill))
-
-    if not detected_in_jd:
-        return [], [], 0
-
-    matched: list[str] = []
-    missing: list[str] = []
-    for canonical_key, canonical_display in detected_in_jd:
-        if canonical_key in profile_by_canonical:
-            matched.append(profile_by_canonical[canonical_key])
-        else:
-            missing.append(canonical_display)
-
-    score = round(100 * len(matched) / len(detected_in_jd))
+    matched, missing, score, _ = analyze_skill_keywords_with_evidence(profile_skills, job_description)
     return matched, missing, score

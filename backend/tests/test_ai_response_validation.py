@@ -514,6 +514,7 @@ def test_cache_validation_rejects_blank_summary_and_repairs_mixed_lists_idempote
         "highlighted_skills": ["Python", "InventedSkill"],
         "tailored_experiences": [{"id": "exp-1", "company": "Wrong Co", "bullets": ["Fake."]}],
         "recommendations": ["Keep it concise", None, 42],
+        "skill_gap_analysis": {"score_source": "gemini"},
     }
     monkeypatch.setattr(gemini_service.cache_client, "get_json", lambda _k: cached_payload)
     monkeypatch.setattr(
@@ -545,6 +546,7 @@ def test_cache_validation_rejects_blank_summary_and_repairs_mixed_lists_idempote
         "highlighted_skills": [],
         "tailored_experiences": [],
         "recommendations": [],
+        "skill_gap_analysis": {"score_source": "deterministic_fallback"},
     }
     assert gemini_service._is_usable_cached_tailor(empty_fallback_cache) is True
 
