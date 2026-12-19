@@ -190,6 +190,31 @@ def _call_gemini_json(prompt: str) -> dict[str, Any] | None:
     return None
 
 
+def extract_job_search_filters(
+    message: str,
+    history: list[dict[str, str]],
+) -> dict[str, Any] | None:
+    """Extract structured discovery filters, or defer to the router's local fallback."""
+    prompt = f"""
+Extract job-search filters from the latest user request. Use recent conversation only
+to resolve references such as "those" or "near me". Return only a JSON object with:
+{{
+  "keywords": ["relevant role, technology, or skill keywords"],
+  "location": "requested city or region, or an empty string",
+  "work_mode": "remote, hybrid, onsite, or an empty string",
+  "role_type": "internship, full-time, fresher, or an empty string"
+}}
+
+Recent conversation:
+{json.dumps(history[-8:], ensure_ascii=True)}
+
+Latest request:
+{message}
+""".strip()
+    result = _call_gemini_json(prompt)
+    return result if isinstance(result, dict) else None
+
+
 def _call_gemini_text(prompt: str) -> str | None:
     settings = get_settings()
     if not settings.has_gemini_key:

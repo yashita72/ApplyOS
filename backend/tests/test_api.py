@@ -402,3 +402,29 @@ def test_job_ingest_keeps_manual_import_when_public_feed_fails(client: TestClien
     assert data["total"] >= 1
     assert data["source_errors"] == ["Arbeitnow feed unavailable: simulated"]
     assert client.get("/jobs", params={"query": "QA Automation"}).json()[0]["source"] == "manual"
+
+
+def test_extract_job_search_filters_returns_structured_gemini_result(monkeypatch):
+    from app.services import gemini_service
+
+    captured_prompts = []
+    expected = {
+        "keywords": ["Python", "AI/ML"],
+        "location": "Noida",
+        "work_mode": "remote",
+        "role_type": "internship",
+    }
+    monkeypatch.setattr(
+        gemini_service,
+        "_call_gemini_json",
+        lambda prompt: captured_prompts.append(prompt) or expected,
+    )
+
+    result = gemini_service.extract_job_search_filters(
+        "Noida ya remote mein Python intern roles",
+        [{"role": "user", "content": "I prefer internships"}],
+    )
+
+    assert result == expected
+    assert "Latest request:" in captured_prompts[0]
+    assert "I prefer internships" in captured_prompts[0]
