@@ -1,7 +1,9 @@
 import hashlib
 import json
 import logging
+import math
 import re
+from collections import Counter
 from typing import Any
 
 from google import genai
@@ -10,37 +12,16 @@ from google.genai import types
 from app.config import get_settings
 from app.models import UserProfile
 from app.redis_client import cache_client
+from app.services.skill_matching import (
+    COMMON_TECH_KEYWORDS,
+    analyze_skill_keywords,
+    analyze_skill_keywords_with_evidence,
+    detect_canonical_skills_in_text,
+    normalize_skills,
+    skill_term_in_text,
+)
 
 logger = logging.getLogger(__name__)
-
-COMMON_TECH_KEYWORDS = [
-    "Python",
-    "TypeScript",
-    "JavaScript",
-    "Next.js",
-    "React",
-    "Tailwind CSS",
-    "FastAPI",
-    "Django",
-    "Node.js",
-    "PostgreSQL",
-    "Redis",
-    "Docker",
-    "Kubernetes",
-    "AWS",
-    "GCP",
-    "GraphQL",
-    "REST APIs",
-    "CI/CD",
-    "Go",
-    "Java",
-    "LLM",
-    "Gemini",
-    "Machine Learning",
-    "System Design",
-    "SQL",
-    "Git",
-]
 
 
 def _profile_to_dict(profile: UserProfile) -> dict[str, Any]:
@@ -61,12 +42,116 @@ def _profile_to_dict(profile: UserProfile) -> dict[str, Any]:
     }
 
 
+def _reject_non_finite_constant(value: str) -> Any:
+    raise ValueError(f"Non-standard JSON constant is not allowed: {value}")
+
+
+def _parse_finite_float(value: str) -> float:
+    parsed = float(value)
+    if not math.isfinite(parsed):
+        raise ValueError(f"Non-finite JSON float value is not allowed: {value}")
+    return parsed
+
+
+def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, val in pairs:
+        if key in result:
+            raise ValueError(f"Duplicate JSON key is not allowed: {key!r}")
+        result[key] = val
+    return result
+
+
+_STRICT_JSON_DECODER = json.JSONDecoder(
+    parse_constant=_reject_non_finite_constant,
+    parse_float=_parse_finite_float,
+    object_pairs_hook=_reject_duplicate_keys,
+)
+
+
+def _decode_single_json_object(text: str, start_idx: int) -> tuple[dict[str, Any], int]:
+    """Decode a single JSON object at start_idx using strict JSON rules."""
+    obj, end_idx = _STRICT_JSON_DECODER.raw_decode(text, start_idx)
+    if not isinstance(obj, dict):
+        raise ValueError(f"Expected JSON object root, got {type(obj).__name__}")
+    return obj, end_idx
+
+
 def _extract_json_block(text: str) -> dict[str, Any]:
-    cleaned = text.strip()
-    if cleaned.startswith("```"):
-        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
-        cleaned = re.sub(r"\s*```$", "", cleaned)
-    return json.loads(cleaned)
+    if not isinstance(text, str):
+        raise ValueError("Response text must be a string")
+    cleaned = text.strip().lstrip("\ufeff").strip()
+    if not cleaned:
+        raise ValueError("Response text is empty")
+
+    # 1. Fast path: entire response is valid JSON.
+    try:
+        parsed = _STRICT_JSON_DECODER.decode(cleaned)
+    except json.JSONDecodeError:
+        parsed = None
+    else:
+        if not isinstance(parsed, dict):
+            raise ValueError(f"Expected JSON object root, got {type(parsed).__name__}")
+        return parsed
+
+    # Reject if the response begins with a valid non-object JSON value (e.g. `123 {...}` or `[{"a": 1}]`).
+    try:
+        leading_val, _ = _STRICT_JSON_DECODER.raw_decode(cleaned, 0)
+    except json.JSONDecodeError:
+        pass
+    else:
+        if not isinstance(leading_val, dict):
+            raise ValueError(f"Expected JSON object root, got {type(leading_val).__name__}")
+
+    # 2. Markdown-fenced JSON block (with optional surrounding prose).
+    first_brace = cleaned.find("{")
+    first_bracket = cleaned.find("[")
+    first_delim_candidates = [idx for idx in (first_brace, first_bracket) if idx != -1]
+    first_delim = min(first_delim_candidates) if first_delim_candidates else -1
+
+    any_fence_match = re.search(r"```([^\r\n]*)", cleaned)
+    if any_fence_match and (first_delim == -1 or any_fence_match.start() < first_delim):
+        fence_lang = any_fence_match.group(1).strip().lower()
+        if fence_lang and fence_lang != "json":
+            raise ValueError(f"Unsupported Markdown fence language: {fence_lang!r}")
+        after_fence = any_fence_match.end()
+        brace_idx = cleaned.find("{", after_fence)
+        bracket_idx = cleaned.find("[", after_fence)
+        if bracket_idx != -1 and (brace_idx == -1 or bracket_idx < brace_idx):
+            try:
+                arr_obj, _ = _STRICT_JSON_DECODER.raw_decode(cleaned, bracket_idx)
+                if not isinstance(arr_obj, dict):
+                    raise ValueError(f"Expected JSON object root, got {type(arr_obj).__name__}")
+            except json.JSONDecodeError:
+                pass
+        if brace_idx == -1:
+            raise ValueError("No JSON object found inside Markdown fence")
+        obj, end_idx = _decode_single_json_object(cleaned, brace_idx)
+        trailing = cleaned[end_idx:].lstrip()
+        if not trailing.startswith("```"):
+            raise ValueError("Unclosed Markdown fence in response")
+        trailing = trailing[3:]
+        if "{" in trailing:
+            raise ValueError("Unexpected trailing JSON object syntax after Markdown fence")
+        return obj
+
+    # 3. Single unambiguous JSON object surrounded by ordinary prose.
+    if first_bracket != -1 and (first_brace == -1 or first_bracket < first_brace):
+        try:
+            arr_obj, _ = _STRICT_JSON_DECODER.raw_decode(cleaned, first_bracket)
+            if not isinstance(arr_obj, dict):
+                raise ValueError(f"Expected JSON object root, got {type(arr_obj).__name__}")
+        except json.JSONDecodeError:
+            pass
+
+    if first_brace == -1:
+        raise ValueError("No JSON object found in response")
+
+    obj, end_idx = _decode_single_json_object(cleaned, first_brace)
+    trailing = cleaned[end_idx:]
+    if "{" in trailing:
+        raise ValueError("Unexpected trailing JSON object syntax in response")
+    return obj
 
 
 def _call_gemini_json(prompt: str) -> dict[str, Any] | None:
@@ -83,13 +168,20 @@ def _call_gemini_json(prompt: str) -> dict[str, Any] | None:
                 response_mime_type="application/json",
             ),
         )
-        if not response.text:
+        response_text = getattr(response, "text", None)
+        if not isinstance(response_text, str) or not response_text.strip():
             logger.warning(
                 "Gemini JSON generation returned no text (model=%s); using template fallback.",
                 settings.gemini_model,
             )
             return None
-        return _extract_json_block(response.text)
+        return _extract_json_block(response_text)
+    except (json.JSONDecodeError, ValueError, RecursionError) as exc:
+        logger.warning(
+            "Gemini JSON generation returned invalid JSON (%s; model=%s); using template fallback.",
+            exc,
+            settings.gemini_model,
+        )
     except Exception:
         logger.exception(
             "Gemini JSON generation failed (model=%s); using template fallback.",
@@ -109,13 +201,14 @@ def _call_gemini_text(prompt: str) -> str | None:
             contents=prompt,
             config=types.GenerateContentConfig(temperature=0.45),
         )
-        if not response.text:
+        response_text = getattr(response, "text", None)
+        if not isinstance(response_text, str) or not response_text.strip():
             logger.warning(
                 "Gemini text generation returned no text (model=%s); using template fallback.",
                 settings.gemini_model,
             )
             return None
-        return response.text.strip()
+        return response_text.strip()
     except Exception:
         logger.exception(
             "Gemini text generation failed (model=%s); using template fallback.",
@@ -124,56 +217,17 @@ def _call_gemini_text(prompt: str) -> str | None:
     return None
 
 
-def extract_job_search_filters(message: str, history: list[dict[str, str]]) -> dict[str, Any] | None:
-    """Extract optional job-search filters, returning None when Gemini is unavailable."""
-    recent_history = history[-8:]
-    prompt = f"""
-Extract job-search filters from the latest user request. Use the recent conversation only
-to resolve references such as "those" or "near me". Return only JSON with:
-{{
-  "keywords": ["relevant role or skill keywords"],
-  "location": "requested city/region or empty string",
-  "work_mode": "remote, hybrid, onsite, or empty string",
-  "role_type": "internship, full-time, fresher, or empty string"
-}}
-
-Recent conversation:
-{json.dumps(recent_history, ensure_ascii=True)}
-Latest request: {message}
-""".strip()
-    result = _call_gemini_json(prompt)
-    if not result:
-        return None
-    return result
-
-
 def _keyword_analysis(profile_skills: list[str], job_description: str) -> tuple[list[str], list[str], int]:
-    jd_lower = job_description.lower()
-    profile_lower = {s.lower(): s for s in profile_skills}
+    """Analyze canonical skill overlap between normalized profile skills and a job description."""
+    return analyze_skill_keywords(profile_skills, job_description)
 
-    detected_in_jd: list[str] = []
-    for kw in COMMON_TECH_KEYWORDS:
-        if re.search(rf"(?<!\w){re.escape(kw.lower())}(?!\w)", jd_lower):
-            detected_in_jd.append(kw)
 
-    for skill in profile_skills:
-        if skill not in detected_in_jd and skill.lower() in jd_lower:
-            detected_in_jd.append(skill)
-
-    matched: list[str] = []
-    missing: list[str] = []
-    for kw in detected_in_jd:
-        if kw.lower() in profile_lower:
-            matched.append(profile_lower[kw.lower()])
-        else:
-            missing.append(kw)
-
-    if not detected_in_jd:
-        return profile_skills[:6], [], 82
-
-    ratio = len(matched) / max(len(detected_in_jd), 1)
-    score = min(98, max(45, round(52 + ratio * 46)))
-    return matched, missing, score
+def _keyword_analysis_with_evidence(
+    profile_skills: list[str],
+    job_description: str,
+) -> tuple[list[str], list[str], int, dict[str, Any]]:
+    """Analyze canonical skill overlap with structured matching evidence."""
+    return analyze_skill_keywords_with_evidence(profile_skills, job_description)
 
 
 def tailor_resume(
@@ -182,8 +236,15 @@ def tailor_resume(
     role_title: str,
     job_description: str,
 ) -> dict[str, Any]:
+    """Tailor a candidate profile for a target role with structural fact grounding.
+
+    Note: Structural grounding guarantees that highlighted_skills and
+    tailored_experiences metadata remain anchored to the candidate profile, but
+    does not verify factual accuracy of free-text rewritten summaries,
+    headlines, or experience bullets.
+    """
     profile_data = _profile_to_dict(profile)
-    cache_key = "tailor:" + hashlib.sha256(
+    cache_key = "tailor:v5:" + hashlib.sha256(
         json.dumps(
             {
                 "profile": profile_data,
@@ -196,8 +257,58 @@ def tailor_resume(
     ).hexdigest()
 
     cached = cache_client.get_json(cache_key)
-    if cached:
-        return cached
+    if _is_usable_cached_tailor(cached):
+        score_source = _extract_valid_cached_score_source(cached)
+        grounded_skills = _ground_highlighted_skills(
+            cached.get("highlighted_skills"),
+            profile.skills or [],
+        )
+        grounded_experiences = _sanitize_tailored_experiences(
+            cached.get("tailored_experiences"),
+            profile.experiences or [],
+        )
+        validated_cached_score = _parse_valid_match_score(cached.get("match_score"))
+        cached_matched = _parse_strict_str_list(cached.get("matched_keywords"))
+        cached_missing = _parse_strict_str_list(cached.get("missing_keywords"))
+
+        det_matched, det_missing, det_score, det_evidence = _keyword_analysis_with_evidence(
+            profile.skills or [],
+            job_description,
+        )
+
+        if score_source == "deterministic_fallback":
+            final_score = det_score
+        else:
+            final_score = validated_cached_score if validated_cached_score is not None else det_score
+
+        if validated_cached_score is None or cached_matched is None or cached_missing is None:
+            final_matched = det_matched
+            final_missing = det_missing
+        else:
+            final_matched = cached_matched
+            final_missing = cached_missing
+
+        cached_summary = (
+            _require_non_empty_str(cached.get("tailored_summary")) or ""
+            if cached.get("ai_mode") == "gemini"
+            else cached.get("tailored_summary", "").strip()
+        )
+
+        return {
+            **cached,
+            "match_score": final_score,
+            "matched_keywords": final_matched,
+            "missing_keywords": final_missing,
+            "tailored_headline": _coerce_str(cached.get("tailored_headline"), default=_coerce_str(profile.headline)),
+            "tailored_summary": cached_summary,
+            "highlighted_skills": grounded_skills,
+            "tailored_experiences": grounded_experiences,
+            "recommendations": _coerce_str_list(cached.get("recommendations")),
+            "skill_gap_analysis": {
+                **det_evidence,
+                "score_source": score_source,
+            },
+        }
 
     prompt = f"""
 You are an expert ATS resume strategist. Tailor the candidate's existing profile for the target role WITHOUT inventing any fake experience, degrees, companies, or skills they do not have.
@@ -234,32 +345,100 @@ Return ONLY valid JSON with these exact keys:
 """.strip()
 
     ai_result = _call_gemini_json(prompt)
-    if ai_result and "tailored_summary" in ai_result:
+    tailored_summary = _require_non_empty_str(ai_result.get("tailored_summary")) if isinstance(ai_result, dict) else None
+    if isinstance(ai_result, dict) and tailored_summary is not None:
+        validated_score = _parse_valid_match_score(ai_result.get("match_score"))
+        ai_matched = _parse_strict_str_list(ai_result.get("matched_keywords"))
+        ai_missing = _parse_strict_str_list(ai_result.get("missing_keywords"))
+
+        det_matched, det_missing, det_score, det_evidence = _keyword_analysis_with_evidence(
+            profile.skills or [],
+            job_description,
+        )
+
+        if validated_score is None:
+            final_score = det_score
+            score_source = "deterministic_fallback"
+        else:
+            final_score = validated_score
+            score_source = "gemini"
+
+        if validated_score is None or ai_matched is None or ai_missing is None:
+            matched_keywords = det_matched
+            missing_keywords = det_missing
+        else:
+            matched_keywords = ai_matched
+            missing_keywords = ai_missing
+
         result = {
             "ai_mode": "gemini",
-            "match_score": int(ai_result.get("match_score", 80)),
-            "matched_keywords": list(ai_result.get("matched_keywords", [])),
-            "missing_keywords": list(ai_result.get("missing_keywords", [])),
-            "tailored_headline": str(ai_result.get("tailored_headline", profile.headline)),
-            "tailored_summary": str(ai_result.get("tailored_summary", profile.summary)),
-            "highlighted_skills": list(ai_result.get("highlighted_skills", profile.skills or [])),
-            "tailored_experiences": list(ai_result.get("tailored_experiences", profile.experiences or [])),
-            "recommendations": list(ai_result.get("recommendations", [])),
+            "match_score": final_score,
+            "matched_keywords": matched_keywords,
+            "missing_keywords": missing_keywords,
+            "tailored_headline": _coerce_str(ai_result.get("tailored_headline"), default=_coerce_str(profile.headline)),
+            "tailored_summary": tailored_summary,
+            "highlighted_skills": _ground_highlighted_skills(
+                ai_result.get("highlighted_skills"),
+                profile.skills or [],
+            ),
+            "tailored_experiences": _sanitize_tailored_experiences(
+                ai_result.get("tailored_experiences"),
+                profile.experiences or [],
+            ),
+            "recommendations": _coerce_str_list(ai_result.get("recommendations")),
+            "skill_gap_analysis": {
+                **det_evidence,
+                "score_source": score_source,
+            },
         }
         cache_client.set_json(cache_key, result, ttl_seconds=1800)
         return result
 
     # Deterministic template fallback when GEMINI_API_KEY is not configured
-    skills = profile.skills or []
-    matched, missing, score = _keyword_analysis(skills, job_description)
-    prioritized_skills = matched + [s for s in skills if s not in matched]
-    target_label = f"{role_title} at {company}".strip() if company else (role_title or "this role")
-    skill_snippet = ", ".join(prioritized_skills[:5]) if prioritized_skills else "modern software engineering"
+    skills = _normalize_skills(profile.skills or [])
+    matched, missing, score, det_evidence = _keyword_analysis_with_evidence(skills, job_description)
+    matched_lower = {s.lower() for s in matched}
+    prioritized_skills = matched + [s for s in skills if s.lower() not in matched_lower]
 
-    tailored_summary = (
-        f"{profile.headline or 'Software Engineer'} targeting the {target_label} position. "
-        f"{profile.summary} Brings hands-on strength in {skill_snippet}."
-    ).strip()
+    headline_clean = (profile.headline or "").strip()
+    summary_clean = (profile.summary or "").strip()
+    role_clean = role_title.strip()
+    company_clean = company.strip()
+    if role_clean and company_clean:
+        target_label = f"{role_clean} at {company_clean}"
+    elif role_clean:
+        target_label = role_clean
+    elif company_clean:
+        target_label = f"role at {company_clean}"
+    else:
+        target_label = ""
+
+    summary_parts: list[str] = []
+    if headline_clean and target_label:
+        summary_parts.append(f"{headline_clean} applying for {target_label}.")
+    elif headline_clean:
+        summary_parts.append(headline_clean if headline_clean.endswith(".") else f"{headline_clean}.")
+    elif target_label:
+        summary_parts.append(f"Applying for {target_label}.")
+
+    if summary_clean:
+        summary_parts.append(summary_clean if summary_clean.endswith(".") else f"{summary_clean}.")
+
+    if prioritized_skills:
+        summary_parts.append(f"Listed profile skills: {', '.join(prioritized_skills[:5])}.")
+
+    tailored_summary = " ".join(summary_parts)
+
+    if headline_clean and prioritized_skills:
+        tailored_headline = f"{headline_clean} | {' · '.join(prioritized_skills[:3])}"
+    elif headline_clean:
+        tailored_headline = headline_clean
+    elif prioritized_skills:
+        tailored_headline = " · ".join(prioritized_skills[:3])
+    elif role_clean:
+        tailored_headline = f"Target Role: {role_clean}"
+    else:
+        tailored_headline = ""
 
     recommendations = []
     if missing:
@@ -279,13 +458,15 @@ Return ONLY valid JSON with these exact keys:
         "match_score": score,
         "matched_keywords": matched,
         "missing_keywords": missing,
-        "tailored_headline": f"{role_title} | {' · '.join(prioritized_skills[:3])}"
-        if role_title and prioritized_skills
-        else (profile.headline or role_title),
+        "tailored_headline": tailored_headline,
         "tailored_summary": tailored_summary,
         "highlighted_skills": prioritized_skills[:12],
-        "tailored_experiences": profile.experiences or [],
+        "tailored_experiences": _sanitize_tailored_experiences(None, profile.experiences or []),
         "recommendations": recommendations,
+        "skill_gap_analysis": {
+            **det_evidence,
+            "score_source": "deterministic_fallback",
+        },
     }
 
 
@@ -430,15 +611,16 @@ Text:
 """.strip()
 
     ai_result = _call_gemini_json(prompt)
-    if ai_result and "role_title" in ai_result:
+    parsed_role_title = _require_non_empty_str(ai_result.get("role_title")) if isinstance(ai_result, dict) else None
+    if isinstance(ai_result, dict) and parsed_role_title is not None:
         return {
             "ai_mode": "gemini",
-            "company": str(ai_result.get("company", "Unknown Company")),
-            "role_title": str(ai_result.get("role_title", "Software Engineer")),
-            "location": str(ai_result.get("location", "Remote")),
-            "work_mode": str(ai_result.get("work_mode", "Hybrid")),
-            "salary_range": str(ai_result.get("salary_range", "")),
-            "key_skills": list(ai_result.get("key_skills", [])),
+            "company": _coerce_str(ai_result.get("company"), default="Unknown Company"),
+            "role_title": parsed_role_title,
+            "location": _coerce_str(ai_result.get("location"), default="Remote"),
+            "work_mode": _coerce_str(ai_result.get("work_mode"), default="Hybrid"),
+            "salary_range": _coerce_str(ai_result.get("salary_range"), default=""),
+            "key_skills": _coerce_str_list(ai_result.get("key_skills")),
         }
 
     lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
@@ -450,9 +632,7 @@ Text:
 
     salary_match = re.search(r"\$\d{2,3}[,\d]*\s*(?:-|to)\s*\$\d{2,3}[,\d]*", raw_text, re.I)
     work_mode = "Remote" if "remote" in raw_text.lower() else ("Hybrid" if "hybrid" in raw_text.lower() else "Onsite")
-    skills_found = [
-        kw for kw in COMMON_TECH_KEYWORDS if re.search(rf"(?<!\w){re.escape(kw.lower())}(?!\w)", raw_text.lower())
-    ]
+    skills_found = detect_canonical_skills_in_text(raw_text)
 
     return {
         "ai_mode": "template_fallback",
@@ -497,12 +677,15 @@ Candidate Profile:
 """.strip()
 
     ai_result = _call_gemini_json(prompt)
-    if ai_result and ai_result.get("subject") and ai_result.get("body"):
-        return {
-            "ai_mode": "gemini",
-            "subject": str(ai_result["subject"]).strip(),
-            "body": str(ai_result["body"]).strip(),
-        }
+    if isinstance(ai_result, dict):
+        subject = _require_non_empty_str(ai_result.get("subject"))
+        body = _require_non_empty_str(ai_result.get("body"))
+        if subject is not None and body is not None:
+            return {
+                "ai_mode": "gemini",
+                "subject": subject,
+                "body": body,
+            }
 
     full_name = profile.full_name or f"{profile.first_name} {profile.last_name}".strip() or "Candidate"
     greeting_name = recipient_name.strip() if recipient_name.strip() else "there"

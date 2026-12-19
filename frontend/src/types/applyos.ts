@@ -66,6 +66,30 @@ export interface UserProfile {
   updated_at: string;
 }
 
+export type SkillMatchType = "exact" | "canonical_equivalence" | "no_profile_evidence";
+
+export type ScoreSource = "gemini" | "deterministic_fallback";
+
+export interface SkillMatchEvidence {
+  canonical_id: string;
+  canonical_name: string;
+  detected_jd_terms: string[];
+  profile_evidence: string | null;
+  profile_aliases?: string[];
+  match_type: SkillMatchType;
+  guidance: string | null;
+}
+
+export interface SkillGapAnalysis {
+  detected_skill_count: number;
+  matched_skill_count: number;
+  missing_skill_count: number;
+  deterministic_coverage_pct: number;
+  has_evidence: boolean;
+  score_source: ScoreSource;
+  items: SkillMatchEvidence[];
+}
+
 export interface TailoredResumeResult {
   ai_mode: "gemini" | "template_fallback";
   match_score: number;
@@ -76,6 +100,7 @@ export interface TailoredResumeResult {
   highlighted_skills: string[];
   tailored_experiences: ExperienceItem[];
   recommendations: string[];
+  skill_gap_analysis?: SkillGapAnalysis | null;
 }
 
 export interface JobApplication {

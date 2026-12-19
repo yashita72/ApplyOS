@@ -13,6 +13,7 @@ import {
   AlertCircle,
 } from "lucide-react";
 import { api, downloadPdf } from "@/lib/api";
+import { SkillGapBreakdown } from "@/components/SkillGapBreakdown";
 import type { GmailStatus, JobApplication, TailoredResumeResult } from "@/types/applyos";
 
 function StudioContent() {
@@ -366,7 +367,7 @@ function StudioContent() {
                   <div className="rounded-xl bg-emerald-50/70 border border-emerald-200 p-3.5">
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-800 mb-2">
                       <CheckCircle2 className="h-3.5 w-3.5" />
-                      Matched Keywords
+                      Tailoring Matched Keywords
                     </div>
                     <div className="flex flex-wrap gap-1.5">
                       {tailored.matched_keywords.length > 0 ? (
@@ -379,7 +380,11 @@ function StudioContent() {
                           </span>
                         ))
                       ) : (
-                        <span className="text-xs text-emerald-700">General alignment</span>
+                        <span className="text-xs text-emerald-700">
+                          {tailored.skill_gap_analysis && !tailored.skill_gap_analysis.has_evidence
+                            ? "Insufficient skill evidence"
+                            : "No matched keywords"}
+                        </span>
                       )}
                     </div>
                   </div>
@@ -387,7 +392,7 @@ function StudioContent() {
                   <div className="rounded-xl bg-amber-50/70 border border-amber-200 p-3.5">
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-800 mb-2">
                       <AlertCircle className="h-3.5 w-3.5" />
-                      Missing / Gap Keywords
+                      Tailoring Gap Keywords
                     </div>
                     <div className="flex flex-wrap gap-1.5">
                       {tailored.missing_keywords.length > 0 ? (
@@ -400,11 +405,20 @@ function StudioContent() {
                           </span>
                         ))
                       ) : (
-                        <span className="text-xs text-amber-700">No major gaps detected</span>
+                        <span className="text-xs text-amber-700">
+                          {tailored.skill_gap_analysis && !tailored.skill_gap_analysis.has_evidence
+                            ? "No recognizable skills detected"
+                            : "No missing keywords detected"}
+                        </span>
                       )}
                     </div>
                   </div>
                 </div>
+
+                <SkillGapBreakdown
+                  matchScore={tailored.match_score}
+                  analysis={tailored.skill_gap_analysis}
+                />
 
                 <div>
                   <div className="text-xs font-semibold uppercase tracking-wider text-blue-600">
