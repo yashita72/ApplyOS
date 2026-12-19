@@ -16,6 +16,7 @@ ApplyOS is an open-source job application workspace that brings your career prof
 - **Chrome Extension Auto-Filler** — Fill supported application form fields from your Profile Vault, draft answers to screening questions, and save job details to your tracker.
 - **Verification Queue** — Review generated outreach drafts before sending.
 - **Application Tracker & Analytics** — Track application stages and see pipeline summaries.
+- **Conversational Job Hunter** — Search public and curated job leads by role, skills, location, and work mode, then launch resume and outreach workflows from each match.
 
 ## Technology
 
@@ -98,6 +99,15 @@ backend\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --rel
 
 Check `http://localhost:8000/health` or open `http://localhost:8000/docs`.
 
+The job feed can be refreshed from the Job Hunter page or directly through the API:
+
+```powershell
+Invoke-RestMethod -Method Post http://localhost:8000/jobs/ingest `
+  -ContentType "application/json" -Body '{"refresh_source":true}'
+```
+
+The endpoint imports the public Arbeitnow feed when available and reports source errors without blocking imports. To add a curated lead manually, post JSON to `/jobs/manual` with `title`, `company`, and optional fields such as `location`, `work_mode`, `role_type`, `skills_tags`, `apply_url`, `description`, and `recruiter_email`. Bulk curated leads can be included as a `leads` array in `/jobs/ingest`. Browse/filter leads with `GET /jobs`; the conversational endpoint is `POST /chat/jobs`.
+
 Run the backend tests from a second terminal:
 
 ```powershell
@@ -114,7 +124,7 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:3000`. The app includes the dashboard, application tracker, Profile Vault, Studio, outreach, and extension setup pages.
+Open `http://localhost:3000`. The app includes Job Hunter at `/hunt`, the application tracker at `/tracker`, plus the dashboard, Profile Vault, Studio, outreach, and extension setup pages.
 
 To verify a production build:
 

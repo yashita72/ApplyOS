@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import JSON, Boolean, DateTime, Integer, String, Text
+from sqlalchemy import JSON, Boolean, DateTime, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -113,6 +113,30 @@ class OutreachEmail(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, onupdate=utc_now
     )
+
+
+class JobLead(Base):
+    """Public or manually curated job listing available for discovery."""
+
+    __tablename__ = "job_leads"
+    __table_args__ = (
+        UniqueConstraint("apply_url", name="uq_job_leads_apply_url"),
+        UniqueConstraint("title", "company", name="uq_job_leads_title_company"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    title: Mapped[str] = mapped_column(String(255), index=True)
+    company: Mapped[str] = mapped_column(String(200), index=True)
+    location: Mapped[str] = mapped_column(String(255), default="")
+    work_mode: Mapped[str] = mapped_column(String(40), default="onsite")
+    role_type: Mapped[str] = mapped_column(String(40), default="full-time")
+    skills_tags: Mapped[list[str]] = mapped_column(JSON, default=list)
+    source: Mapped[str] = mapped_column(String(80), default="manual")
+    apply_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    description: Mapped[str] = mapped_column(Text, default="")
+    recruiter_email: Mapped[str] = mapped_column(String(255), default="")
+    posted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
 
 
 class SyncedJobEmail(Base):

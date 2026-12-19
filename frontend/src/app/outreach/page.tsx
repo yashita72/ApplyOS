@@ -40,6 +40,7 @@ const EMAIL_CATEGORY_BADGE: Record<string, string> = {
 function OutreachContent() {
   const searchParams = useSearchParams();
   const gmailQueryState = searchParams.get("gmail");
+  const requestedDraftId = Number(searchParams.get("draftId")) || null;
 
   const [gmailStatus, setGmailStatus] = useState<GmailStatus | null>(null);
   const [drafts, setDrafts] = useState<OutreachEmail[]>([]);
@@ -87,7 +88,10 @@ function OutreachContent() {
       setSyncedEmails(emailList);
       if (draftList.length > 0) {
         setSelectedId((prev) => {
-          const match = draftList.find((d) => d.id === prev) || draftList[0];
+          const match =
+            draftList.find((d) => d.id === requestedDraftId) ||
+            draftList.find((d) => d.id === prev) ||
+            draftList[0];
           setRecipientName(match.recipient_name || "");
           setRecipientEmail(match.recipient_email || "");
           setSubject(match.subject || "");
@@ -98,7 +102,7 @@ function OutreachContent() {
     } catch {
       // handled gracefully in UI
     }
-  }, []);
+  }, [requestedDraftId]);
 
   useEffect(() => {
     loadAll();

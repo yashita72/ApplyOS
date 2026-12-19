@@ -4,6 +4,9 @@ import type {
   ColdEmailResult,
   GmailStatus,
   HealthStatus,
+  JobChatResponse,
+  JobLead,
+  JobMatch,
   JobApplication,
   OutreachEmail,
   SyncedJobEmail,
@@ -51,6 +54,57 @@ export const api = {
     }),
 
   getAnalytics: () => request<AnalyticsSummary>("/api/applications/analytics"),
+  listJobs: (params?: {
+    query?: string;
+    location?: string;
+    role_type?: string;
+    work_mode?: string;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.query) query.set("query", params.query);
+    if (params?.location) query.set("location", params.location);
+    if (params?.role_type) query.set("role_type", params.role_type);
+    if (params?.work_mode) query.set("work_mode", params.work_mode);
+    const qs = query.toString();
+    return request<JobLead[]>(`/jobs${qs ? `?${qs}` : ""}`);
+  },
+  ingestJobs: (payload: {
+    refresh_source?: boolean;
+    leads?: Array<Omit<JobLead, "id" | "posted_at" | "is_active"> & {
+      posted_at?: string;
+      is_active?: boolean;
+    }>;
+  } = {}) =>
+    request<{
+      added: number;
+      skipped: number;
+      total: number;
+      source_errors: string[];
+      sources: Record<string, number>;
+    }>("/jobs/ingest", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  addManualJob: (
+    payload: Omit<JobLead, "id" | "source" | "posted_at" | "is_active"> & {
+      source?: string;
+      posted_at?: string;
+      is_active?: boolean;
+    }
+  ) =>
+    request<JobLead>("/jobs/manual", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  chatJobs: (payload: {
+    message: string;
+    history?: Array<{ role: "user" | "assistant"; content: string }>;
+  }) =>
+    request<JobChatResponse>("/chat/jobs", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
   listApplications: (params?: { status?: string; q?: string }) => {
     const query = new URLSearchParams();
     if (params?.status && params.status !== "all") query.set("status", params.status);

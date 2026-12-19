@@ -315,3 +315,90 @@ def test_cold_email_and_outreach_queue(client: TestClient, monkeypatch):
     # Cleanup draft
     del_res = client.delete(f"/api/outreach/drafts/{draft_id}")
     assert del_res.status_code == 204
+
+
+def test_job_leads_manual_filters_deduplication_and_chat(client: TestClient, monkeypatch):
+    from app.routers import jobs as jobs_router
+
+    monkeypatch.setattr(jobs_router, "extract_job_search_filters", lambda message, history: None)
+    lead = {
+        "title": "Python AI/ML Intern",
+        "company": "Noida Labs",
+        "location": "Noida",
+        "work_mode": "remote",
+        "role_type": "internship",
+        "skills_tags": ["Python", "AI/ML"],
+        "apply_url": "https://jobs.example/noida-python-intern",
+        "description": "Build Python and machine learning tools.",
+        "recruiter_email": "talent@noidalabs.example",
+    }
+
+    created = client.post("/jobs/manual", json=lead)
+    assert created.status_code == 201
+    job_id = created.json()["id"]
+    duplicate = client.post("/jobs/manual", json=lead)
+    assert duplicate.status_code == 201
+    assert duplicate.json()["id"] == job_id
+
+    filtered = client.get(
+        "/jobs",
+        params={"query": "machine learning", "role_type": "internship", "work_mode": "remote"},
+    )
+    assert filtered.status_code == 200
+    assert [job["id"] for job in filtered.json()] == [job_id]
+
+    noida_job = client.post(
+        "/jobs/manual",
+        json={
+            "title": "Python Intern",
+            "company": "Noida Data",
+            "location": "Noida",
+            "work_mode": "onsite",
+            "role_type": "internship",
+            "skills_tags": ["Python"],
+        },
+    )
+    assert noida_job.status_code == 201
+
+    chat = client.post(
+        "/chat/jobs",
+        json={"message": "Noida ya remote mein AI/ML ya Python intern roles dikhao"},
+    )
+    assert chat.status_code == 200
+    chat_data = chat.json()
+    assert chat_data["jobs"][0]["id"] == job_id
+    assert noida_job.json()["id"] in [job["id"] for job in chat_data["jobs"]]
+    assert chat_data["jobs"][0]["match_score"] > 0
+    assert "Python" in chat_data["jobs"][0]["match_reason"]
+
+
+def test_job_ingest_keeps_manual_import_when_public_feed_fails(client: TestClient, monkeypatch):
+    from app.routers import jobs as jobs_router
+
+    monkeypatch.setattr(
+        jobs_router,
+        "fetch_arbeitnow_jobs",
+        lambda: ([], "Arbeitnow feed unavailable: simulated"),
+    )
+    response = client.post(
+        "/jobs/ingest",
+        json={
+            "refresh_source": True,
+            "leads": [
+                {
+                    "title": "QA Automation Fresher",
+                    "company": "Example Startup",
+                    "location": "Remote",
+                    "work_mode": "remote",
+                    "role_type": "fresher",
+                    "skills_tags": ["Python", "Playwright"],
+                }
+            ],
+        },
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["added"] == 1
+    assert data["total"] >= 1
+    assert data["source_errors"] == ["Arbeitnow feed unavailable: simulated"]
+    assert client.get("/jobs", params={"query": "QA Automation"}).json()[0]["source"] == "manual"

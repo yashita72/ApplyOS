@@ -6,7 +6,7 @@ from sqlalchemy import text
 from app.config import get_settings
 from app.database import Base, SessionLocal, engine
 from app.redis_client import cache_client
-from app.routers import ai, applications, extension, outreach, pdf, profile
+from app.routers import ai, applications, extension, jobs, outreach, pdf, profile
 from app.seed import seed_initial_data
 
 settings = get_settings()
@@ -45,6 +45,7 @@ app.include_router(ai.router)
 app.include_router(pdf.router)
 app.include_router(extension.router)
 app.include_router(outreach.router)
+app.include_router(jobs.router)
 
 
 @app.get("/health", tags=["System"])

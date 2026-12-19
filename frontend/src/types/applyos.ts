@@ -98,6 +98,35 @@ export interface JobApplication {
   updated_at: string;
 }
 
+export type JobWorkMode = "remote" | "hybrid" | "onsite";
+export type JobRoleType = "internship" | "full-time" | "fresher";
+
+export interface JobLead {
+  id: number;
+  title: string;
+  company: string;
+  location: string;
+  work_mode: JobWorkMode;
+  role_type: JobRoleType;
+  skills_tags: string[];
+  source: string;
+  apply_url: string | null;
+  description: string;
+  recruiter_email: string;
+  posted_at: string;
+  is_active: boolean;
+}
+
+export interface JobMatch extends JobLead {
+  match_reason: string;
+  match_score: number;
+}
+
+export interface JobChatResponse {
+  reply: string;
+  jobs: JobMatch[];
+}
+
 export interface AnalyticsSummary {
   total_applications: number;
   by_status: Record<ApplicationStatus, number>;

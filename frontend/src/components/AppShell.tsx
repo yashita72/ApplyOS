@@ -8,7 +8,9 @@ import {
   Chrome,
   FileText,
   LayoutDashboard,
+  ListChecks,
   Mail,
+  Search,
   Sparkles,
   UserCheck,
   Menu,
@@ -19,7 +21,9 @@ import type { HealthStatus } from "@/types/applyos";
 
 const NAV_ITEMS = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
-  { href: "/applications", label: "Job Tracker", icon: Briefcase },
+  { href: "/hunt", label: "Job Hunter", icon: Search },
+  { href: "/tracker", label: "Application Tracker", icon: ListChecks },
+  { href: "/applications", label: "Applications", icon: Briefcase },
   { href: "/studio", label: "AI Resume Studio", icon: Sparkles },
   { href: "/outreach", label: "Outreach & Gmail", icon: Mail },
   { href: "/profile", label: "Profile Vault", icon: UserCheck },

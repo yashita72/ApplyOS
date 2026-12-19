@@ -124,6 +124,29 @@ def _call_gemini_text(prompt: str) -> str | None:
     return None
 
 
+def extract_job_search_filters(message: str, history: list[dict[str, str]]) -> dict[str, Any] | None:
+    """Extract optional job-search filters, returning None when Gemini is unavailable."""
+    recent_history = history[-8:]
+    prompt = f"""
+Extract job-search filters from the latest user request. Use the recent conversation only
+to resolve references such as "those" or "near me". Return only JSON with:
+{{
+  "keywords": ["relevant role or skill keywords"],
+  "location": "requested city/region or empty string",
+  "work_mode": "remote, hybrid, onsite, or empty string",
+  "role_type": "internship, full-time, fresher, or empty string"
+}}
+
+Recent conversation:
+{json.dumps(recent_history, ensure_ascii=True)}
+Latest request: {message}
+""".strip()
+    result = _call_gemini_json(prompt)
+    if not result:
+        return None
+    return result
+
+
 def _keyword_analysis(profile_skills: list[str], job_description: str) -> tuple[list[str], list[str], int]:
     jd_lower = job_description.lower()
     profile_lower = {s.lower(): s for s in profile_skills}

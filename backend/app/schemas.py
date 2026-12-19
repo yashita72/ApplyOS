@@ -4,6 +4,74 @@ from pydantic import BaseModel, Field
 
 
 ApplicationStatus = Literal["saved", "applied", "interviewing", "offer", "rejected"]
+JobWorkMode = Literal["remote", "hybrid", "onsite"]
+JobRoleType = Literal["internship", "full-time", "fresher"]
+
+
+class JobLeadCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=255)
+    company: str = Field(min_length=1, max_length=200)
+    location: str = Field(default="", max_length=255)
+    work_mode: JobWorkMode = "onsite"
+    role_type: JobRoleType = "full-time"
+    skills_tags: list[str] = Field(default_factory=list)
+    source: str = Field(default="manual", max_length=80)
+    apply_url: str | None = Field(default=None, max_length=1000)
+    description: str = ""
+    recruiter_email: str = Field(default="", max_length=255)
+    posted_at: datetime | None = None
+    is_active: bool = True
+
+
+class JobLeadResponse(BaseModel):
+    id: int
+    title: str
+    company: str
+    location: str
+    work_mode: str
+    role_type: str
+    skills_tags: list[str]
+    source: str
+    apply_url: str | None
+    description: str
+    recruiter_email: str
+    posted_at: datetime
+    is_active: bool
+
+    model_config = {"from_attributes": True}
+
+
+class JobIngestRequest(BaseModel):
+    refresh_source: bool = True
+    leads: list[JobLeadCreate] = Field(default_factory=list)
+
+
+class JobIngestResponse(BaseModel):
+    added: int
+    skipped: int
+    total: int
+    source_errors: list[str] = Field(default_factory=list)
+    sources: dict[str, int] = Field(default_factory=dict)
+
+
+class JobChatMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(max_length=1000)
+
+
+class JobChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=2000)
+    history: list[JobChatMessage] = Field(default_factory=list)
+
+
+class JobMatchResponse(JobLeadResponse):
+    match_reason: str
+    match_score: int = Field(ge=0, le=100)
+
+
+class JobChatResponse(BaseModel):
+    reply: str
+    jobs: list[JobMatchResponse]
 
 
 class ExperienceItem(BaseModel):
