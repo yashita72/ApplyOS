@@ -1,9 +1,10 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.models import UserProfile
-from app.schemas import ProfileBase, ProfileResponse
+from app.models import ResumeContext, UserProfile
+from app.schemas import ProfileBase, ProfileResponse, ResumeUploadResponse
+from app.services.resume_service import MAX_RESUME_PDF_BYTES, extract_resume_context
 
 router = APIRouter(prefix="/api/profile", tags=["Profile Vault"])
 
@@ -40,3 +41,32 @@ def update_profile(payload: ProfileBase, db: Session = Depends(get_db)) -> UserP
     db.commit()
     db.refresh(profile)
     return profile
+
+
+@router.post("/resume", response_model=ResumeUploadResponse)
+async def upload_resume(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+) -> ResumeUploadResponse:
+    file_name = file.filename or ""
+    if not file_name.lower().endswith(".pdf"):
+        raise HTTPException(status_code=415, detail="Upload a PDF resume.")
+    content = await file.read(MAX_RESUME_PDF_BYTES + 1)
+    await file.close()
+    if len(content) > MAX_RESUME_PDF_BYTES:
+        raise HTTPException(status_code=413, detail="Resume PDF must be 10 MB or smaller.")
+
+    try:
+        extracted_text, skills = extract_resume_context(content)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    context = db.get(ResumeContext, 1)
+    if context is None:
+        context = ResumeContext(id=1)
+        db.add(context)
+    context.file_name = file_name[:255]
+    context.extracted_text = extracted_text
+    context.skills_tags = skills
+    db.commit()
+    return ResumeUploadResponse(file_name=context.file_name, extracted_skills=skills)

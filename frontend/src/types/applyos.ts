@@ -152,6 +152,30 @@ export interface JobChatResponse {
   jobs: JobMatch[];
 }
 
+export interface HiringPost {
+  id: number;
+  title: string;
+  author_or_company: string;
+  snippet: string;
+  post_url: string;
+  extracted_email: string;
+  location: string;
+  role_type: string;
+  source: string;
+}
+
+export interface PostDiscoveryResponse {
+  reply: string;
+  posts: HiringPost[];
+  search_mode: "search_api" | "database_fallback";
+  warning: string;
+}
+
+export interface ResumeUploadResult {
+  file_name: string;
+  extracted_skills: string[];
+}
+
 export interface AnalyticsSummary {
   total_applications: number;
   by_status: Record<ApplicationStatus, number>;

@@ -51,6 +51,7 @@ The backend exposes its interactive API documentation at `http://localhost:8000/
 - Node.js and npm
 - Google Chrome (to load the extension)
 - Optional: a Gemini API key for live AI generation
+- Optional: a Serper API key (`SEARCH_API_KEY`) for public LinkedIn hiring-post discovery
 - Optional: a Google Cloud OAuth client for Gmail features
 
 ### 1. Configure environment variables
@@ -62,6 +63,7 @@ Copy-Item .env.example .env
 ```
 
 At minimum, local defaults use SQLite and the API URLs shown below. To use live Gemini generation, set `GEMINI_API_KEY`. Without it, AI workflows use template or profile-based fallbacks.
+To enable public LinkedIn hiring-post discovery, set `SEARCH_API_KEY` to a Serper API key. ApplyOS searches indexed public post URLs through Serper and does not scrape LinkedIn directly. Without a key or when the search provider is unavailable, the homepage returns matching saved leads from the database.
 
 Next.js reads environment files from the frontend directory, so create `frontend\.env.local` with:
 
@@ -124,7 +126,7 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:3000`. The app includes Job Hunter at `/hunt`, the application tracker at `/tracker`, plus the dashboard, Profile Vault, Studio, outreach, and extension setup pages.
+Open `http://localhost:3000`. The homepage (`/`) guides you through role, location, and resume preferences before searching public hiring posts. The app also includes Job Leads at `/hunt`, the application tracker at `/tracker`, Profile Vault, Studio, Outreach & Gmail, and extension setup pages.
 
 To verify a production build:
 

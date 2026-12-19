@@ -9,6 +9,8 @@ import type {
   JobMatch,
   JobApplication,
   OutreachEmail,
+  PostDiscoveryResponse,
+  ResumeUploadResult,
   SyncedJobEmail,
   TailoredResumeResult,
   UserProfile,
@@ -104,6 +106,34 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  discoverPosts: (
+    payload: {
+      job_type: "internship" | "full-time";
+      current_location: string;
+      preferred_locations: string[];
+      target_roles: string[];
+    },
+    signal?: AbortSignal
+  ) =>
+    request<PostDiscoveryResponse>("/chat/discover-posts", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      signal,
+    }),
+  uploadResume: async (file: File): Promise<ResumeUploadResult> => {
+    const formData = new FormData();
+    formData.append("file", file);
+    const response = await fetch(`${API_BASE_URL}/api/profile/resume`, {
+      method: "POST",
+      body: formData,
+      cache: "no-store",
+    });
+    if (!response.ok) {
+      const text = await response.text();
+      throw new Error(text || `Resume upload failed (${response.status})`);
+    }
+    return response.json() as Promise<ResumeUploadResult>;
+  },
 
   listApplications: (params?: { status?: string; q?: string }) => {
     const query = new URLSearchParams();

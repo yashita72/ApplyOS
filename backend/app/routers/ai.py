@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.models import JobApplication, OutreachEmail
+from app.models import JobApplication, OutreachEmail, ResumeContext
 from app.routers.profile import get_or_create_profile
 from app.schemas import (
     AnswerQuestionRequest,
@@ -21,7 +21,7 @@ from app.services.gemini_service import (
     generate_cold_email,
     generate_cover_letter,
     parse_job_description,
-    tailor_resume,
+    tailor_resume_with_context,
 )
 
 router = APIRouter(prefix="/api/ai", tags=["AI Studio"])
@@ -46,7 +46,14 @@ def api_tailor_resume(payload: TailorResumeRequest, db: Session = Depends(get_db
     if not job_description.strip():
         raise HTTPException(status_code=400, detail="Job description is required to tailor resume")
 
-    result = tailor_resume(profile, company, role_title, job_description)
+    resume_context = db.get(ResumeContext, 1)
+    result = tailor_resume_with_context(
+        profile,
+        company,
+        role_title,
+        job_description,
+        resume_context=resume_context.extracted_text if resume_context else "",
+    )
 
     if app is not None:
         app.match_score = result["match_score"]

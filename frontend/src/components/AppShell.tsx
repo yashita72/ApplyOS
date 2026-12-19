@@ -7,7 +7,6 @@ import {
   Briefcase,
   Chrome,
   FileText,
-  LayoutDashboard,
   ListChecks,
   Mail,
   Search,
@@ -20,8 +19,8 @@ import { api } from "@/lib/api";
 import type { HealthStatus } from "@/types/applyos";
 
 const NAV_ITEMS = [
-  { href: "/", label: "Dashboard", icon: LayoutDashboard },
-  { href: "/hunt", label: "Job Hunter", icon: Search },
+  { href: "/", label: "Job Hunter", icon: Search },
+  { href: "/hunt", label: "Job Leads", icon: Search },
   { href: "/tracker", label: "Application Tracker", icon: ListChecks },
   { href: "/applications", label: "Applications", icon: Briefcase },
   { href: "/studio", label: "AI Resume Studio", icon: Sparkles },

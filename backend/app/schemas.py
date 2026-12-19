@@ -74,6 +74,37 @@ class JobChatResponse(BaseModel):
     jobs: list[JobMatchResponse]
 
 
+class PostDiscoveryRequest(BaseModel):
+    job_type: Literal["internship", "full-time"]
+    current_location: str = Field(default="", max_length=255)
+    preferred_locations: list[str] = Field(default_factory=list, max_length=10)
+    target_roles: list[str] = Field(min_length=1, max_length=8)
+
+
+class HiringPostCard(BaseModel):
+    id: int
+    title: str
+    author_or_company: str
+    snippet: str
+    post_url: str
+    extracted_email: str
+    location: str
+    role_type: str
+    source: str
+
+
+class PostDiscoveryResponse(BaseModel):
+    reply: str
+    posts: list[HiringPostCard]
+    search_mode: Literal["search_api", "database_fallback"]
+    warning: str = ""
+
+
+class ResumeUploadResponse(BaseModel):
+    file_name: str
+    extracted_skills: list[str]
+
+
 class ExperienceItem(BaseModel):
     id: str = ""
     company: str

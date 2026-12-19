@@ -1,17 +1,156 @@
-import json
 import logging
+import re
 from datetime import datetime, timezone
 from typing import Any
-from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.parse import urlparse
 
+import httpx
 from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.models import JobLead
 
 logger = logging.getLogger(__name__)
 ARBEITNOW_API_URL = "https://www.arbeitnow.com/api/job-board-api"
+SERPER_SEARCH_URL = "https://google.serper.dev/search"
+LINKEDIN_EMAIL_PATTERN = re.compile(
+    r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b",
+    re.IGNORECASE,
+)
+
+
+def _quoted_query_value(value: str) -> str:
+    return value.replace('"', "").replace("\n", " ").strip()[:100]
+
+
+def _linkedin_search_query(
+    role_type: str,
+    current_location: str,
+    preferred_locations: list[str],
+    target_roles: list[str],
+    resume_skills: list[str],
+) -> str:
+    roles = " OR ".join(
+        f'"{_quoted_query_value(role)}"'
+        for role in target_roles[:8]
+        if _quoted_query_value(role)
+    )
+    locations = list(
+        dict.fromkeys(
+            place
+            for place in [*preferred_locations, current_location]
+            if place.strip()
+        )
+    )
+    location_query = " OR ".join(
+        f'"{_quoted_query_value(location)}"'
+        for location in locations[:5]
+        if _quoted_query_value(location)
+    )
+    role_type_term = "internship intern" if role_type == "internship" else '"full-time"'
+    skills = " ".join(
+        f'"{_quoted_query_value(skill)}"'
+        for skill in resume_skills[:3]
+        if _quoted_query_value(skill)
+    )
+    query = f'site:linkedin.com/posts ("hiring" OR "looking for") ({roles})'
+    if location_query:
+        query += f" ({location_query})"
+    query += f" ({role_type_term})"
+    if skills:
+        query += f" ({skills})"
+    return query
+
+
+def search_linkedin_hiring_posts(
+    role_type: str,
+    current_location: str,
+    preferred_locations: list[str],
+    target_roles: list[str],
+    resume_skills: list[str],
+) -> tuple[list[dict[str, str]], str | None]:
+    """Search indexed public LinkedIn posts through Serper without scraping LinkedIn."""
+    settings = get_settings()
+    if not settings.has_search_api_key:
+        return [], "SEARCH_API_KEY is not configured; showing database matches."
+
+    query = _linkedin_search_query(
+        role_type,
+        current_location,
+        preferred_locations,
+        target_roles,
+        resume_skills,
+    )
+    try:
+        response = httpx.post(
+            SERPER_SEARCH_URL,
+            headers={
+                "X-API-KEY": settings.search_api_key.strip(),
+                "Content-Type": "application/json",
+            },
+            json={"q": query, "num": 10},
+            timeout=httpx.Timeout(15.0),
+        )
+        response.raise_for_status()
+        payload = response.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("LinkedIn post search unavailable: %s", exc)
+        return [], f"Live search unavailable; showing database matches ({exc})."
+
+    organic = payload.get("organic", []) if isinstance(payload, dict) else []
+    posts: list[dict[str, str]] = []
+    for result in organic:
+        if not isinstance(result, dict):
+            continue
+        url = str(result.get("link") or "").strip()
+        parsed_url = urlparse(url)
+        if (
+            parsed_url.hostname not in {"linkedin.com", "www.linkedin.com"}
+            or not parsed_url.path.startswith("/posts/")
+        ):
+            continue
+
+        result_title = str(result.get("title") or "").strip()
+        snippet = str(result.get("snippet") or "").strip()
+        text = f"{result_title} {snippet}"
+        if not result_title and not snippet:
+            continue
+        title_parts = [
+            part.strip()
+            for part in re.split(r"\s+(?:\||-)\s+", result_title)
+            if part.strip() and part.strip().lower() != "linkedin"
+        ]
+        author = title_parts[-1] if len(title_parts) > 1 else "LinkedIn member"
+        role_title = target_roles[0] if target_roles else result_title or "Hiring opportunity"
+        locations = list(
+            dict.fromkeys(
+                place
+                for place in [*preferred_locations, current_location]
+                if place.strip()
+            )
+        )
+        matched_location = next(
+            (place for place in locations if place.lower() in text.lower()),
+            "",
+        )
+        if not matched_location and re.search(r"\bremote\b", text, re.IGNORECASE):
+            matched_location = "Remote"
+        location = matched_location or (locations[0] if locations else "")
+        email_match = LINKEDIN_EMAIL_PATTERN.search(text)
+        posts.append(
+            {
+                "title": role_title[:255],
+                "author_or_company": author[:200],
+                "snippet": snippet[:4000],
+                "post_url": url[:1000],
+                "extracted_email": email_match.group(0) if email_match else "",
+                "location": location[:255],
+                "role_type": role_type,
+                "source": "linkedin_post",
+            }
+        )
+    return posts, None
 
 
 def _role_type(job_types: list[str], title: str) -> str:
@@ -24,14 +163,15 @@ def _role_type(job_types: list[str], title: str) -> str:
 
 
 def fetch_arbeitnow_jobs() -> tuple[list[dict[str, Any]], str | None]:
-    request = Request(
-        ARBEITNOW_API_URL,
-        headers={"Accept": "application/json", "User-Agent": "ApplyOS job discovery"},
-    )
     try:
-        with urlopen(request, timeout=10) as response:
-            data = json.loads(response.read().decode("utf-8"))
-    except (HTTPError, URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+        with httpx.Client(timeout=httpx.Timeout(10.0)) as client:
+            response = client.get(
+                ARBEITNOW_API_URL,
+                headers={"Accept": "application/json", "User-Agent": "ApplyOS job discovery"},
+            )
+            response.raise_for_status()
+            data = response.json()
+    except (httpx.HTTPError, ValueError) as exc:
         logger.warning("Arbeitnow job feed unavailable: %s", exc)
         return [], f"Arbeitnow feed unavailable: {exc}"
 

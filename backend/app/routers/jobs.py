@@ -6,7 +6,12 @@ from sqlalchemy import cast, func, or_, String
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.models import JobLead
+from app.models import JobLead, ResumeContext
+from app.schemas import (
+    HiringPostCard,
+    PostDiscoveryRequest,
+    PostDiscoveryResponse,
+)
 from app.routers.profile import get_or_create_profile
 from app.schemas import (
     JobChatRequest,
@@ -18,7 +23,11 @@ from app.schemas import (
     JobMatchResponse,
 )
 from app.services.gemini_service import extract_job_search_filters
-from app.services.job_service import fetch_arbeitnow_jobs, import_job_leads
+from app.services.job_service import (
+    fetch_arbeitnow_jobs,
+    import_job_leads,
+    search_linkedin_hiring_posts,
+)
 
 router = APIRouter(tags=["Job Discovery"])
 
@@ -305,3 +314,132 @@ def chat_for_jobs(
     else:
         reply = "I couldn't find matching leads yet. Try another location or refresh the job feed."
     return JobChatResponse(reply=reply, jobs=matches)
+
+
+def _database_post_matches(
+    db: Session,
+    payload: PostDiscoveryRequest,
+    resume_skills: list[str],
+) -> list[HiringPostCard]:
+    role_terms = [role.lower() for role in payload.target_roles]
+    search_terms = role_terms + [skill.lower() for skill in resume_skills]
+    locations = [
+        place.lower()
+        for place in [*payload.preferred_locations, payload.current_location]
+        if place.strip()
+    ]
+    matches: list[tuple[int, JobLead]] = []
+    for job in db.query(JobLead).filter(JobLead.is_active.is_(True)).all():
+        if job.role_type.lower() not in {payload.job_type, "fresher"}:
+            continue
+        searchable = " ".join(
+            [job.title, job.company, job.location, job.description, *(job.skills_tags or [])]
+        ).lower()
+        role_hits = [term for term in role_terms if term in searchable]
+        if not role_hits and not any(
+            term in searchable for term in (word for phrase in role_terms for word in phrase.split())
+        ):
+            continue
+        location_hits = [place for place in locations if place in job.location.lower()]
+        prefers_remote = any("remote" in place for place in locations)
+        if locations and not location_hits and not (
+            prefers_remote and job.work_mode.lower() == "remote"
+        ):
+            continue
+        skill_hits = [term for term in search_terms if term in searchable]
+        score = len(role_hits) * 10 + len(skill_hits) * 3 + len(location_hits) * 15
+        if payload.job_type == job.role_type.lower():
+            score += 10
+        matches.append((score, job))
+
+    matches.sort(key=lambda item: (item[0], item[1].posted_at), reverse=True)
+    return [
+        HiringPostCard(
+            id=job.id,
+            title=job.title,
+            author_or_company=job.company,
+            snippet=job.description[:500],
+            post_url=job.apply_url or "",
+            extracted_email=job.recruiter_email,
+            location=job.location,
+            role_type=job.role_type,
+            source=job.source,
+        )
+        for _, job in matches[:10]
+    ]
+
+
+@router.post("/chat/discover-posts", response_model=PostDiscoveryResponse)
+def discover_hiring_posts(
+    payload: PostDiscoveryRequest,
+    db: Session = Depends(get_db),
+) -> PostDiscoveryResponse:
+    resume_context = db.get(ResumeContext, 1)
+    resume_skills = resume_context.skills_tags if resume_context else []
+    found_posts, warning = search_linkedin_hiring_posts(
+        role_type=payload.job_type,
+        current_location=payload.current_location,
+        preferred_locations=payload.preferred_locations,
+        target_roles=payload.target_roles,
+        resume_skills=resume_skills,
+    )
+
+    if found_posts:
+        leads = [
+            {
+                "title": post["title"],
+                "company": post["author_or_company"],
+                "location": post["location"],
+                "work_mode": "remote" if post["location"].lower() == "remote" else "onsite",
+                "role_type": post["role_type"],
+                "skills_tags": [*payload.target_roles, *resume_skills],
+                "source": post["source"],
+                "apply_url": post["post_url"],
+                "description": post["snippet"],
+                "recruiter_email": post["extracted_email"],
+            }
+            for post in found_posts
+        ]
+        import_job_leads(db, leads)
+        cards = []
+        for post in found_posts:
+            job = db.query(JobLead).filter(JobLead.apply_url == post["post_url"]).first()
+            if job is None:
+                job = db.query(JobLead).filter(
+                    func.lower(JobLead.title) == post["title"].lower(),
+                    func.lower(JobLead.company) == post["author_or_company"].lower(),
+                ).first()
+            if job:
+                cards.append(
+                    HiringPostCard(
+                        id=job.id,
+                        title=job.title,
+                        author_or_company=job.company,
+                        snippet=job.description[:500],
+                        post_url=job.apply_url or post["post_url"],
+                        extracted_email=job.recruiter_email or post["extracted_email"],
+                        location=job.location,
+                        role_type=job.role_type,
+                        source="linkedin_post",
+                    )
+                )
+        if cards:
+            return PostDiscoveryResponse(
+                reply=f"Found {len(cards)} public LinkedIn hiring post(s) for your preferences.",
+                posts=cards[:10],
+                search_mode="search_api",
+            )
+
+    cards = _database_post_matches(db, payload, resume_skills)
+    fallback_warning = warning or "No matching public LinkedIn posts were found."
+    reply = (
+        f"Showing {len(cards)} matching saved lead(s) from your ApplyOS database."
+        if cards
+        else "No matching LinkedIn posts or saved job leads were found. Try adjusting your roles or locations."
+    )
+    return PostDiscoveryResponse(
+        reply=reply,
+        posts=cards,
+        search_mode="database_fallback",
+        warning=fallback_warning,
+    )

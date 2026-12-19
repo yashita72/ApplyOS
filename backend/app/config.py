@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
     gemini_api_key: str = ""
     gemini_model: str = DEFAULT_GEMINI_MODEL
+    search_api_key: str = ""
     google_client_id: str = ""
     google_client_secret: str = ""
     google_redirect_uri: str = "http://localhost:8000/api/outreach/gmail/callback"
@@ -79,6 +80,11 @@ class Settings(BaseSettings):
     def has_gemini_key(self) -> bool:
         key = self.gemini_api_key.strip()
         return bool(key and key != "your_gemini_api_key_here")
+
+    @property
+    def has_search_api_key(self) -> bool:
+        key = self.search_api_key.strip()
+        return bool(key and key != "your_search_api_key_here")
 
     @property
     def has_google_oauth(self) -> bool:

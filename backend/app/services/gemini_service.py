@@ -159,7 +159,10 @@ def _call_gemini_json(prompt: str) -> dict[str, Any] | None:
     if not settings.has_gemini_key:
         return None
     try:
-        client = genai.Client(api_key=settings.gemini_api_key)
+        client = genai.Client(
+            api_key=settings.gemini_api_key,
+            http_options=types.HttpOptions(timeout=15_000),
+        )
         response = client.models.generate_content(
             model=settings.gemini_model,
             contents=prompt,
@@ -220,7 +223,10 @@ def _call_gemini_text(prompt: str) -> str | None:
     if not settings.has_gemini_key:
         return None
     try:
-        client = genai.Client(api_key=settings.gemini_api_key)
+        client = genai.Client(
+            api_key=settings.gemini_api_key,
+            http_options=types.HttpOptions(timeout=15_000),
+        )
         response = client.models.generate_content(
             model=settings.gemini_model,
             contents=prompt,
@@ -261,6 +267,32 @@ def tailor_resume(
     role_title: str,
     job_description: str,
 ) -> dict[str, Any]:
+    return _tailor_resume(profile, company, role_title, job_description, "")
+
+
+def tailor_resume_with_context(
+    profile: UserProfile,
+    company: str,
+    role_title: str,
+    job_description: str,
+    resume_context: str,
+) -> dict[str, Any]:
+    return _tailor_resume(
+        profile,
+        company,
+        role_title,
+        job_description,
+        resume_context,
+    )
+
+
+def _tailor_resume(
+    profile: UserProfile,
+    company: str,
+    role_title: str,
+    job_description: str,
+    resume_context: str,
+) -> dict[str, Any]:
     """Tailor a candidate profile for a target role with structural fact grounding.
 
     Note: Structural grounding guarantees that highlighted_skills and
@@ -268,7 +300,13 @@ def tailor_resume(
     does not verify factual accuracy of free-text rewritten summaries,
     headlines, or experience bullets.
     """
+    profile_skills = normalize_skills(
+        [*(profile.skills or []), *detect_canonical_skills_in_text(resume_context)]
+    )
     profile_data = _profile_to_dict(profile)
+    profile_data["skills"] = profile_skills
+    if resume_context.strip():
+        profile_data["resume_context"] = resume_context[:12_000]
     cache_key = "tailor:v5:" + hashlib.sha256(
         json.dumps(
             {
@@ -286,7 +324,7 @@ def tailor_resume(
         score_source = _extract_valid_cached_score_source(cached)
         grounded_skills = _ground_highlighted_skills(
             cached.get("highlighted_skills"),
-            profile.skills or [],
+            profile_skills,
         )
         grounded_experiences = _sanitize_tailored_experiences(
             cached.get("tailored_experiences"),
@@ -297,7 +335,7 @@ def tailor_resume(
         cached_missing = _parse_strict_str_list(cached.get("missing_keywords"))
 
         det_matched, det_missing, det_score, det_evidence = _keyword_analysis_with_evidence(
-            profile.skills or [],
+            profile_skills,
             job_description,
         )
 
@@ -377,7 +415,7 @@ Return ONLY valid JSON with these exact keys:
         ai_missing = _parse_strict_str_list(ai_result.get("missing_keywords"))
 
         det_matched, det_missing, det_score, det_evidence = _keyword_analysis_with_evidence(
-            profile.skills or [],
+            profile_skills,
             job_description,
         )
 
@@ -404,7 +442,7 @@ Return ONLY valid JSON with these exact keys:
             "tailored_summary": tailored_summary,
             "highlighted_skills": _ground_highlighted_skills(
                 ai_result.get("highlighted_skills"),
-                profile.skills or [],
+                profile_skills,
             ),
             "tailored_experiences": _sanitize_tailored_experiences(
                 ai_result.get("tailored_experiences"),
@@ -420,7 +458,7 @@ Return ONLY valid JSON with these exact keys:
         return result
 
     # Deterministic template fallback when GEMINI_API_KEY is not configured
-    skills = _normalize_skills(profile.skills or [])
+    skills = profile_skills
     matched, missing, score, det_evidence = _keyword_analysis_with_evidence(skills, job_description)
     matched_lower = {s.lower() for s in matched}
     prioritized_skills = matched + [s for s in skills if s.lower() not in matched_lower]

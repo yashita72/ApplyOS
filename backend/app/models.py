@@ -139,6 +139,20 @@ class JobLead(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
 
 
+class ResumeContext(Base):
+    """Most recently uploaded PDF resume text used for discovery and tailoring."""
+
+    __tablename__ = "resume_contexts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    file_name: Mapped[str] = mapped_column(String(255), default="")
+    extracted_text: Mapped[str] = mapped_column(Text, default="")
+    skills_tags: Mapped[list[str]] = mapped_column(JSON, default=list)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now
+    )
+
+
 class SyncedJobEmail(Base):
     """Job-related emails synced from the user's connected Gmail inbox."""
 

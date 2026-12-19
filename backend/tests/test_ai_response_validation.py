@@ -65,8 +65,9 @@ def _mock_gemini_response(monkeypatch, *, text=None, exc: Exception | None = Non
             return SimpleNamespace(text=text)
 
     class FakeClient:
-        def __init__(self, *, api_key):
+        def __init__(self, *, api_key, http_options=None):
             self.api_key = api_key
+            self.http_options = http_options
             self.models = FakeModels()
 
     monkeypatch.setattr(
